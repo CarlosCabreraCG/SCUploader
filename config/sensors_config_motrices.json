@@ -10,6 +10,7 @@
   },
   
   "sensors_channel": {
+    "57612_ch1": { "var": "p2", "slope": 1.5, "offset": 0, "divisor": 5 },
     "54649_ch1": { "var": "p3", "slope": 1, "offset": 0, "divisor": 5 },
     "29372_ch1": { "var": "p4", "slope": 1, "offset": 0, "divisor": 1 },
     "57619_ch1": { "var": "p4t1", "slope": 1, "offset": 0, "divisor": 1 },
@@ -20,16 +21,19 @@
     "29371_ch1": { "var": "p6", "slope": 1, "offset": 0, "divisor": 1 },
     "57582_ch1": { "var": "p7", "slope": 1, "offset": 0, "divisor": 5 },
     "57611_ch1": { "var": "p13", "slope": 1, "offset": 0, "divisor": 5 },
-    "57617_ch1": { "var": "p14", "slope": 1, "offset": 0, "divisor": 5 }
+    "57617_ch1": { "var": "p14", "slope": 1, "offset": 0, "divisor": 5 },
+    "57617_ch2": { "var": "p14_2", "slope": 1, "offset": 0, "divisor": 5 }
   },
   "composite_equations": {
+    "p2": "p2",
     "p3": "p3",
     "p4": "p4/5",
     "p5": "p5",
     "p6": "p6/5",
     "p7": "p7",
     "p13": "p13",
-    "p14": "p14"
+    "p14": "p14",
+    "p14_2": "p12"
   },
   "process_equations":{
   "p4t1_PROM": "-p4t1_PROM+p4_PP+p4_PROM+20", 
@@ -38,6 +42,7 @@
    "p6t2_PROM": "-p6t2_PROM+p6_PP+p6_PROM+80"
   },
   "output_nodes": {
+    "57612F_ch1":  "p2",
     "54649F_ch1": "p3",
     "29372F_ch1": "p4",
     "57619T_ch1": "p4t1_PROM",
@@ -48,7 +53,8 @@
     "29371F_ch1": "p6",
     "57582F_ch1": "p7",
     "57611F_ch1": "p13",
-    "57617F_ch1": "p14"
+    "57617F_ch1": "p14",
+    "57617F_ch2": "p14_2"
   },
   "limit_values": {
     "54649F_ch1": "110",

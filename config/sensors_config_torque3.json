@@ -1,8 +1,7 @@
-
 {
   "options": {
-    "minutes_back": 4320,
-    "minutes_back_end": 20,
+    "minutes_back": 2880,
+    "minutes_back_end": 0,
     "interval_scheduler": 1800,
     "moving_average": false,
     "demeaning": false,
@@ -11,32 +10,33 @@
   },
   
   "sensors_channel": {
-    "29372_ch1": { "var": "p4", "slope": 1, "offset": 0, "divisor": 1 },
+    "29372_ch1": { "var": "p4", "slope": 1, "offset": 0, "divisor": 5 },
     "57619_ch1": { "var": "p4t1", "slope": 1, "offset": 0, "divisor": 1 },
     "57622_ch1": { "var": "p4t2", "slope": 1, "offset": 0, "divisor": 1 },
     "57621_ch1": { "var": "p6t1", "slope": 1, "offset": 0, "divisor": 1 },
-    "57620_ch1": { "var": "p6t2", "slope": 1, "offset": 0, "divisor": 1 },
-    "29371_ch1": { "var": "p6", "slope": 1, "offset": 0, "divisor": 1 }
+    "57620_ch1": { "var": "p6t2", "slope": 1, "offset": 0, "divisor": 1 }, 
+    "29371_ch1": { "var": "p6", "slope": 1, "offset": 0, "divisor": 5 }
   },
   "composite_equations": {
     "p3": "p3",
-    "p4": "p4/5",
+    "p4": "p4",
     "p5": "p5",
-    "p6": "p6/5",
+    "p6": "p6",
     "p7": "p7",
     "p13": "p13",
     "p14": "p14"
   },
   "process_equations":{
-   "p4t1_PROM": "-p4t1_PROM+p4_PP+p4_PROM+20", 
-   "p4t2_PROM": "p4t2_PROM+p4_PP+p4_PROM+22", 
-   "p6t1_PROM": "p6t1_PROM+p6_PP-p6_PROM-30", 
-   "p6t2_PROM": "-p6t2_PROM+p6_PP+p6_PROM+80"
+  "p4t1_PROM": "(-p4t1_PROM+p4_PP+p4_PROM+20)/4", 
+   "p4t2_PROM": "(p4t2_PROM+p4_PP+p4_PROM+22)/4", 
+   "p6t1_PROM": "(p6t1_PROM+p6_PP-p6_PROM-30)/4", 
+   "p6t2_PROM": "-(p6t2_PROM+p6_PP+p6_PROM+80)/4"
   },
   "output_nodes": {
-    "57619T_ch1": "p4t1_PROM",
-    "57622T_ch1": "p4t2_PROM",
-    "57621T_ch1": "p6t1_PROM",
-    "57620T_ch1": "p6t2_PROM"
+    "57619T_ch2": "p4t1_PROM",
+    "57622T_ch2": "p4t2_PROM",
+    "57621T_ch2": "p6t1_PROM",
+    "57620T_ch2": "p6t2_PROM",
+    "57612F_ch1": "p6t2_PROM"
   }
 }

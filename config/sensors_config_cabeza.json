@@ -1,6 +1,6 @@
 {
   "options": {
-    "minutes_back":144300,
+    "minutes_back":8640,
     "minutes_back_end":0,
     "interval_scheduler": 1800,
     "moving_average": false,
@@ -10,7 +10,7 @@
   },
 
   "sensors_channel": {
-    "57616_ch1": { "var": "p8", "slope": 1, "offset": 0, "divisor": 5 }
+    "57614_ch1": { "var": "p8", "slope": 1, "offset": 0, "divisor": 5 }
   },
 
   "composite_equations": {
@@ -18,6 +18,6 @@
   },
 
   "output_nodes": {
-    "57616F_ch1": "p8"
+    "57614F_ch1": "p8"
   }
 }
