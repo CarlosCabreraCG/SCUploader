@@ -1,0 +1,38 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.14"]   # Actions de producción usa 3.11; Modal usa 3.14 (B-26)
+
+    steps:
+      - uses: actions/checkout@v4.2.2
+
+      - uses: actions/setup-python@v5.4.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      # Sin secretos: los tests son 100 % offline (la red está bloqueada en conftest.py)
+      - name: Ejecutar tests
+        run: python -m pytest -m "not local and not live" --cov=sensorcloud --cov-report=term-missing
+
+      # Ningún paso de CI puede modificar los JSON de configuración
+      - name: Verificar que config/ no cambió
+        run: git diff --exit-code -- config/

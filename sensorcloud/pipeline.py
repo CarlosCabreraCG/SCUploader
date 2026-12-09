@@ -10,6 +10,7 @@ from .client import SensorCloudClient, parse_channel_path
 from .config import SensorsConfig
 from .csv_export import save_to_csv
 from .transforms import (
+    apply_amplitude_scaling,
     apply_centered_moving_average,
     apply_interval_demeaning,
     apply_linear_calibration,
@@ -114,7 +115,16 @@ def transfer_complex_data_between_devices(
     minutes_back = opts.minutes_back if minutes_back is None else minutes_back
     minutes_back_end = opts.minutes_back_end if minutes_back_end is None else minutes_back_end
 
-    end_time_ns = time.time_ns() - int(minutes_back_end * 60 * 1_000_000_000)
+    # Ambos se miden desde AHORA: ventana = [ahora - minutes_back, ahora - minutes_back_end].
+    # Ej.: 1000 y 960 -> 40 minutos; minutes_back_end=0 -> hasta ahora.
+    if minutes_back < minutes_back_end:
+        raise ValueError(
+            f"minutes_back ({minutes_back}) debe ser >= minutes_back_end ({minutes_back_end}): "
+            "ambos se cuentan hacia atrás desde ahora."
+        )
+    now_ns = time.time_ns()
+    end_time_ns = now_ns - int(minutes_back_end * 60 * 1_000_000_000)
+    fallback_start_ns = now_ns - int(minutes_back * 60 * 1_000_000_000)
 
     # Distinguir canales composite y process
     composite_nodes = {}
@@ -139,11 +149,12 @@ def transfer_complex_data_between_devices(
                 print(f"  {dest_channel_path}: sin datos previos, se usará minutes_back={minutes_back} como respaldo")
 
         known_starts = [ts for ts in last_ts_by_channel.values() if ts is not None]
-        start_time_ns = min(known_starts) if known_starts else end_time_ns - int(minutes_back * 60 * 1_000_000_000)
+        start_time_ns = min(known_starts) if known_starts else fallback_start_ns
     else:
-        start_time_ns = end_time_ns - int(minutes_back * 60 * 1_000_000_000)
+        start_time_ns = fallback_start_ns
 
-    print(f"\n--- Transfiriendo datos de los últimos {minutes_back} minutos antes de {minutes_back_end} minutos ---")
+    print(f"\n--- Transfiriendo datos desde hace {minutes_back} min hasta hace {minutes_back_end} min "
+          f"({minutes_back - minutes_back_end} min) ---")
     print(f"Ventana de tiempo (ns): {start_time_ns} - {end_time_ns}")
     if opts.moving_average:
         print(f"Media móvil activada (ventana={opts.ma_window}, gap_max={opts.ma_max_gap_ns / 1e9:.0f}s)")
@@ -233,6 +244,11 @@ def transfer_complex_data_between_devices(
 
         upload_data = combined_data
 
+        seno_factor = config.seno_process.get(var_group)
+        if seno_factor is not None:
+            upload_data = apply_amplitude_scaling(upload_data, seno_factor, max_gap_ns=opts.ma_max_gap_ns)
+            print(f"  seno_process: amplitud x{seno_factor} (punto medio de cada intervalo conservado)")
+
         if opts.moving_average:
             upload_data = apply_centered_moving_average(
                 upload_data, window=opts.ma_window, max_gap_ns=opts.ma_max_gap_ns
@@ -266,9 +282,10 @@ def transfer_complex_data_between_devices(
             summary_data = summarize_intervals(upload_data, opts.ma_max_gap_ns)
             print(f"  Puntos resumen: {len(summary_data)}")
 
-        # Evaluación de límites sobre la serie resumen (si aplica).
-        if check_limits and summary_data:
-            violations.extend(collect_violations(config, dest_channel_path, summary_data, warned_ignored))
+        # Evaluación de límites sobre la serie COMPLETA (no sobre el resumen: sus 4 puntos por
+        # intervalo están separados por más del gap y se partirían en intervalos de 1 punto, pp=0).
+        if check_limits and upload_data:
+            violations.extend(collect_violations(config, dest_channel_path, upload_data, warned_ignored))
 
         if export_csv and csv_dir:
             import os

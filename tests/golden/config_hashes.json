@@ -1,0 +1,11 @@
+{
+  "sensors_config.json": "9809d6a5c34afad08e13ce450808318f62011d3d326252aeb28bc6368b84d4f6",
+  "sensors_config_2.json": "1a0381c4ed7c8dcd6476bc7a0ac96ce6b06e5d3635061e73578ee0ffbf4cf5d7",
+  "sensors_config_3.json": "620a90c8b763ecda3f78cd1ad1a88b27fda3150a0469d1b59aa002516c7afc8c",
+  "sensors_config_cabeza.json": "519d0146e536f5674b3fca7951eb8f02ce4e723dc07c354c3a5727dbc57c41ff",
+  "sensors_config_cola.json": "85f697745c769429ae9f368b5ad9663faf7b06ca25cb6c25de384bb5d78b8c45",
+  "sensors_config_motrices.json": "92fa1947c5bc9e657eddcd555393f2c4a36f9e761cbfcbf802486a1dca1467ea",
+  "sensors_config_torque3.json": "19a323809304592f6067b23a94bf4026bdcd5ddc20377a3c430ed79327f000f8",
+  "sensors_config_torques.json": "56f85aa374f48fd845c6e7be5cd30ee655e0ab2e9652f172abf8b10ea920e6d3",
+  "sensors_config_torques2.json": "629b8856d2e51b9aa2c569350ffa4e271840b09637bb8068339520009c43db34"
+}

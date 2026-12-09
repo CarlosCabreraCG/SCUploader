@@ -19,6 +19,21 @@ class SensorCloudError(Exception):
     """Error genérico al comunicarse con la API de SensorCloud."""
 
 
+def _is_auth_error(status: int, body: bytes) -> bool:
+    """True si la respuesta indica token inválido/caducado (hay que re-autenticar).
+
+    - 401/403 siempre.
+    - Otros errores 4xx/5xx solo si el cuerpo menciona el token (p. ej. "invalid token").
+    - 404 nunca: en `latest` significa "canal sin datos", no "token malo".
+    """
+    if status in (http.client.UNAUTHORIZED, http.client.FORBIDDEN):
+        return True
+    if status >= 400 and status != http.client.NOT_FOUND:
+        text = (body or b"").lower()
+        return any(w in text for w in (b"token", b"expired", b"unauthor"))
+    return False
+
+
 class SensorCloudClient:
     """
     Cliente para interactuar con la API de SensorCloud.
@@ -30,6 +45,9 @@ class SensorCloudClient:
     HERTZ = 1
     SECONDS = 0
 
+    TIMEOUT_SECONDS = 120   # timeout de cada petición HTTP (antes: sin límite -> el job se colgaba)
+    NETWORK_RETRIES = 2     # reintentos de errores de red SOLO en peticiones GET (idempotentes)
+
     def __init__(self, device_id: str, api_key: str, server: str = "sensorcloud.microstrain.com"):
         self.device_id = device_id
         self.api_key = api_key
@@ -37,13 +55,46 @@ class SensorCloudClient:
         self.auth_token: Optional[str] = None
         self.server: Optional[str] = None
         self.is_authenticated = False
+        # Fallos que no deben pasar desapercibidos (subidas/descargas rechazadas). main.py los
+        # usa para terminar con código de salida distinto de 0.
+        self.errors: List[str] = []
+
+    def _record_error(self, message: str) -> None:
+        self.errors.append(f"[{self.device_id}] {message}")
 
     # ------------------------------------------------------------------
     # Conexión / autenticación
     # ------------------------------------------------------------------
 
     def _get_connection(self, server: Optional[str] = None) -> http.client.HTTPSConnection:
-        return http.client.HTTPSConnection(server or self.auth_server)
+        return http.client.HTTPSConnection(server or self.auth_server, timeout=self.TIMEOUT_SECONDS)
+
+    def _exchange(self, server: Optional[str], method: str, url: str, body: Optional[bytes] = None,
+                  headers: Optional[Dict[str, str]] = None, retries: int = 0) -> Tuple[int, str, bytes]:
+        """Una petición HTTP completa: timeout, cierre de la conexión y reintentos de red.
+
+        Los errores de red (timeout, conexión rechazada/cortada) se reintentan `retries` veces con
+        espera exponencial; al agotarlos se lanza SensorCloudError. El mensaje NUNCA incluye la
+        URL (lleva el token o la API key).
+        """
+        for attempt in range(retries + 1):
+            conn = self._get_connection(server)
+            try:
+                conn.request(method, url=url, body=body, headers=headers or {})
+                response = conn.getresponse()
+                return response.status, response.reason, response.read()
+            except (OSError, http.client.HTTPException) as e:
+                if attempt >= retries:
+                    raise SensorCloudError(
+                        f"Error de red en {method} (dispositivo {self.device_id}) tras "
+                        f"{attempt + 1} intento(s): {type(e).__name__}: {e}"
+                    ) from e
+                wait = 2 ** attempt
+                print(f"  ⚠ Error de red ({type(e).__name__}: {e}); reintento {attempt + 1}/{retries} en {wait}s...")
+                time.sleep(wait)
+            finally:
+                conn.close()
+        raise AssertionError("inalcanzable")  # pragma: no cover
 
     def _check_authenticated(self) -> None:
         if not self.is_authenticated:
@@ -51,16 +102,15 @@ class SensorCloudClient:
 
     def authenticate(self) -> bool:
         """Autentica contra SensorCloud y obtiene el auth_token y el servidor asignado."""
-        conn = self._get_connection()
         headers = {"Accept": "application/xdr"}
         url = f"/SensorCloud/devices/{self.device_id}/authenticate/?version=1&key={self.api_key}"
 
         print(f"Autenticando con SensorCloud (dispositivo: {self.device_id})...")
-        conn.request("GET", url=url, headers=headers)
-        response = conn.getresponse()
+        status, _, data = self._exchange(
+            self.auth_server, "GET", url, headers=headers, retries=self.NETWORK_RETRIES
+        )
 
-        if response.status == http.client.OK:
-            data = response.read()
+        if status == http.client.OK:
             unpacker = xdrlib.Unpacker(data)
             self.auth_token = unpacker.unpack_string().decode("utf-8")
             self.server = unpacker.unpack_string().decode("utf-8")
@@ -68,8 +118,33 @@ class SensorCloudClient:
             print(f"✓ Autenticación exitosa para dispositivo {self.device_id}")
             return True
 
-        error_msg = response.read().decode("utf-8", errors="ignore")
-        raise SensorCloudError(f"Error de autenticación ({response.status}): {error_msg}")
+        error_msg = data.decode("utf-8", errors="ignore")
+        raise SensorCloudError(f"Error de autenticación ({status}): {error_msg}")
+
+    def _request(self, method: str, make_url, body: Optional[bytes] = None,
+                 headers: Optional[Dict[str, str]] = None) -> Tuple[int, str, bytes]:
+        """Hace una petición autenticada y devuelve (status, reason, cuerpo).
+
+        Si el servidor rechaza el token (caducado/inválido), se re-autentica y la
+        petición se repite UNA sola vez con el token nuevo (el cuerpo no cambia, así
+        que una subida se reenvía idéntica). `make_url` es un callable para que la URL
+        se reconstruya con el token vigente. Si la re-autenticación falla, se propaga
+        SensorCloudError; si el segundo intento también falla, se devuelve esa respuesta.
+        """
+        self._check_authenticated()
+        retries = self.NETWORK_RETRIES if method == "GET" else 0  # un POST/PUT/DELETE no se reenvía a ciegas
+        for attempt in (1, 2):
+            status, reason, data = self._exchange(
+                self.server, method, make_url(), body=body, headers=headers, retries=retries
+            )
+            if attempt == 1 and _is_auth_error(status, data):
+                detail = data.decode("utf-8", errors="ignore")[:120].strip()
+                print(f"  ⚠ Token rechazado por SensorCloud ({status} {detail}); "
+                      f"re-autenticando y repitiendo la petición...")
+                self.authenticate()
+                continue
+            return status, reason, data
+        raise AssertionError("inalcanzable")  # pragma: no cover
 
     # ------------------------------------------------------------------
     # Gestión de sensores / canales
@@ -77,8 +152,6 @@ class SensorCloudClient:
 
     def add_sensor(self, sensor_name: str, sensor_type: str = "", sensor_label: str = "", sensor_desc: str = "") -> bool:
         self._check_authenticated()
-        conn = self._get_connection(self.server)
-        url = f"/SensorCloud/devices/{self.device_id}/sensors/{sensor_name}/?version=1&auth_token={self.auth_token}"
         headers = {"Content-type": "application/xdr"}
 
         packer = xdrlib.Packer()
@@ -88,22 +161,20 @@ class SensorCloudClient:
         packer.pack_string(sensor_desc.encode("utf-8"))
 
         print(f"  Creando sensor '{sensor_name}'...")
-        conn.request("PUT", url=url, body=packer.get_buffer(), headers=headers)
-        response = conn.getresponse()
+        status, _, data = self._request(
+            "PUT",
+            lambda: f"/SensorCloud/devices/{self.device_id}/sensors/{sensor_name}/?version=1&auth_token={self.auth_token}",
+            body=packer.get_buffer(), headers=headers,
+        )
 
-        if response.status == http.client.CREATED:
+        if status == http.client.CREATED:
             print(f"  ✓ Sensor '{sensor_name}' creado exitosamente")
             return True
-        print(f"  ✗ Error creando sensor: {response.read().decode('utf-8', errors='ignore')}")
+        print(f"  ✗ Error creando sensor: {data.decode('utf-8', errors='ignore')}")
         return False
 
     def add_channel(self, sensor_name: str, channel_name: str, channel_label: str = "", channel_desc: str = "") -> bool:
         self._check_authenticated()
-        conn = self._get_connection(self.server)
-        url = (
-            f"/SensorCloud/devices/{self.device_id}/sensors/{sensor_name}"
-            f"/channels/{channel_name}/?version=1&auth_token={self.auth_token}"
-        )
         headers = {"Content-type": "application/xdr"}
 
         packer = xdrlib.Packer()
@@ -112,32 +183,39 @@ class SensorCloudClient:
         packer.pack_string(channel_desc.encode("utf-8"))
 
         print(f"  Creando canal '{channel_name}' en sensor '{sensor_name}'...")
-        conn.request("PUT", url=url, body=packer.get_buffer(), headers=headers)
-        response = conn.getresponse()
+        status, _, data = self._request(
+            "PUT",
+            lambda: (
+                f"/SensorCloud/devices/{self.device_id}/sensors/{sensor_name}"
+                f"/channels/{channel_name}/?version=1&auth_token={self.auth_token}"
+            ),
+            body=packer.get_buffer(), headers=headers,
+        )
 
-        if response.status == http.client.CREATED:
+        if status == http.client.CREATED:
             print(f"  ✓ Canal '{channel_name}' creado exitosamente")
             return True
-        print(f"  ✗ Error creando canal: {response.read().decode('utf-8', errors='ignore')}")
+        print(f"  ✗ Error creando canal: {data.decode('utf-8', errors='ignore')}")
         return False
 
     def delete_channel(self, sensor_name: str, channel_name: str = "ch1") -> bool:
         self._check_authenticated()
-        conn = self._get_connection(self.server)
-        url = (
-            f"/SensorCloud/devices/{self.device_id}/sensors/{sensor_name}"
-            f"/channels/{channel_name}/?version=1&auth_token={self.auth_token}"
-        )
         headers = {"Accept": "application/xdr"}
 
         print(f"  Eliminando canal '{channel_name}' del sensor '{sensor_name}'...")
-        conn.request("DELETE", url=url, headers=headers)
-        response = conn.getresponse()
+        status, reason, _ = self._request(
+            "DELETE",
+            lambda: (
+                f"/SensorCloud/devices/{self.device_id}/sensors/{sensor_name}"
+                f"/channels/{channel_name}/?version=1&auth_token={self.auth_token}"
+            ),
+            headers=headers,
+        )
 
-        if response.status in (http.client.OK, http.client.NO_CONTENT):
+        if status in (http.client.OK, http.client.NO_CONTENT):
             print(f"  ✓ Canal '{channel_name}' eliminado")
             return True
-        print(f"  ✗ Error eliminando canal: {response.status} {response.reason}")
+        print(f"  ✗ Error eliminando canal: {status} {reason}")
         return False
 
     # ------------------------------------------------------------------
@@ -160,12 +238,6 @@ class SensorCloudClient:
             print(f"  No hay datos para subir a {sensor_name}/{channel_name}")
             return False
 
-        conn = self._get_connection(self.server)
-        url = (
-            f"/SensorCloud/devices/{self.device_id}/sensors/{sensor_name}"
-            f"/channels/{channel_name}/streams/timeseries/data/?version=1&auth_token={self.auth_token}"
-        )
-
         packer = xdrlib.Packer()
         packer.pack_int(1)
         packer.pack_enum(sample_rate_type)
@@ -178,13 +250,20 @@ class SensorCloudClient:
             packer.pack_float(float(value))
 
         headers = {"Content-type": "application/xdr"}
-        conn.request("POST", url=url, body=packer.get_buffer(), headers=headers)
-        response = conn.getresponse()
+        status, _, data = self._request(
+            "POST",
+            lambda: (
+                f"/SensorCloud/devices/{self.device_id}/sensors/{sensor_name}"
+                f"/channels/{channel_name}/streams/timeseries/data/?version=1&auth_token={self.auth_token}"
+            ),
+            body=packer.get_buffer(), headers=headers,
+        )
 
-        if response.status == http.client.CREATED:
+        if status == http.client.CREATED:
             print(f"  ✓ {len(data_points)} puntos subidos exitosamente")
             return True
-        print(f"  ✗ Error subiendo datos: {response.read().decode('utf-8', errors='ignore')}")
+        print(f"  ✗ Error subiendo datos ({status}): {data.decode('utf-8', errors='ignore')}")
+        self._record_error(f"subida fallida {sensor_name}/{channel_name} (HTTP {status})")
         return False
 
     def download_data_xdr(
@@ -192,22 +271,23 @@ class SensorCloudClient:
     ) -> List[Tuple[int, float]]:
         """Descarga datos en formato XDR (rápido, formato binario)."""
         self._check_authenticated()
-        conn = self._get_connection(self.server)
-        url = (
-            f"/SensorCloud/devices/{self.device_id}/sensors/{sensor_name}"
-            f"/channels/{channel_name}/streams/timeseries/data/"
-            f"?version=1&auth_token={self.auth_token}"
-            f"&startTime={start_time_ns}&endTime={end_time_ns}"
-        )
         headers = {"Accept": "application/xdr"}
 
         print(f"  Descargando datos de {sensor_name}/{channel_name}...")
-        conn.request("GET", url=url, headers=headers)
-        response = conn.getresponse()
+        status, reason, body = self._request(
+            "GET",
+            lambda: (
+                f"/SensorCloud/devices/{self.device_id}/sensors/{sensor_name}"
+                f"/channels/{channel_name}/streams/timeseries/data/"
+                f"?version=1&auth_token={self.auth_token}"
+                f"&startTime={start_time_ns}&endTime={end_time_ns}"
+            ),
+            headers=headers,
+        )
 
         data: List[Tuple[int, float]] = []
-        if response.status == http.client.OK:
-            unpacker = xdrlib.Unpacker(response.read())
+        if status == http.client.OK:
+            unpacker = xdrlib.Unpacker(body)
             try:
                 while True:
                     timestamp = unpacker.unpack_uhyper()
@@ -218,49 +298,52 @@ class SensorCloudClient:
             print(f"  ✓ {len(data)} puntos descargados")
             return data
 
-        print(f"  ✗ Error descargando datos: {response.status} {response.reason}")
+        print(f"  ✗ Error descargando datos: {status} {reason}")
+        if status != http.client.NOT_FOUND:  # 404 = sin datos en el rango, no es un fallo
+            self._record_error(f"descarga fallida {sensor_name}/{channel_name} (HTTP {status})")
         return []
 
     def download_data_csv(self, sensor_name: str, channel_name: str, start_time: int, end_time: int) -> Optional[str]:
         """Descarga datos en formato CSV ya generado por el servidor."""
         self._check_authenticated()
-        conn = self._get_connection(self.server)
 
         selector_ts = f"{sensor_name}({channel_name})"
-        url = (
-            f"/SensorCloud/devices/{self.device_id}/download/timeseries/csv/"
-            f"?selector_ts={selector_ts}&startTime={start_time}&endTime={end_time}"
-            f"&nan=0&timeFmt=unix&version=1&auth_token={self.auth_token}"
-        )
         headers = {"Accept": "text/csv"}
 
         print(f"  Descargando CSV de {sensor_name}/{channel_name}...")
-        conn.request("GET", url=url, headers=headers)
-        response = conn.getresponse()
+        status, reason, body = self._request(
+            "GET",
+            lambda: (
+                f"/SensorCloud/devices/{self.device_id}/download/timeseries/csv/"
+                f"?selector_ts={selector_ts}&startTime={start_time}&endTime={end_time}"
+                f"&nan=0&timeFmt=unix&version=1&auth_token={self.auth_token}"
+            ),
+            headers=headers,
+        )
 
-        if response.status == http.client.OK:
-            raw_data = response.read().decode("utf-8")
+        if status == http.client.OK:
+            raw_data = body.decode("utf-8")
             print("  ✓ Descarga CSV completa")
             return raw_data
-        print(f"  ✗ Error descargando CSV: {response.status} {response.reason}")
+        print(f"  ✗ Error descargando CSV: {status} {reason}")
         return None
     
     def get_latest_data_point(self, sensor_name: str, channel_name: str) -> Optional[Tuple[int, float]]:
         """Devuelve (timestamp_ns, valor) del último punto ya subido a un canal, o None si el canal no tiene datos todavía."""
         self._check_authenticated()
-        conn = self._get_connection(self.server)
-        url = (
-            f"/SensorCloud/devices/{self.device_id}/sensors/{sensor_name}"
-            f"/channels/{channel_name}/streams/timeseries/data/latest/"
-            f"?version=1&auth_token={self.auth_token}"
-        )
         headers = {"Accept": "application/xdr"}
 
-        conn.request("GET", url=url, headers=headers)
-        response = conn.getresponse()
+        status, reason, data = self._request(
+            "GET",
+            lambda: (
+                f"/SensorCloud/devices/{self.device_id}/sensors/{sensor_name}"
+                f"/channels/{channel_name}/streams/timeseries/data/latest/"
+                f"?version=1&auth_token={self.auth_token}"
+            ),
+            headers=headers,
+        )
 
-        if response.status == http.client.OK:
-            data = response.read()
+        if status == http.client.OK:
             if not data:
                 return None
             unpacker = xdrlib.Unpacker(data)
@@ -268,10 +351,11 @@ class SensorCloudClient:
             value = unpacker.unpack_float()
             return timestamp, value
 
-        if response.status == http.client.NOT_FOUND:
+        if status == http.client.NOT_FOUND:
             return None
 
-        print(f"  ✗ Error obteniendo último punto de {sensor_name}/{channel_name}: {response.status} {response.reason}")
+        print(f"  ✗ Error obteniendo último punto de {sensor_name}/{channel_name}: {status} {reason}")
+        self._record_error(f"consulta del último punto fallida {sensor_name}/{channel_name} (HTTP {status})")
         return None
 
 # ---------------------------------------------------------------------------

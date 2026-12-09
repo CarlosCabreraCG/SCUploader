@@ -42,7 +42,7 @@
    "p6t2_PROM": "-p6t2_PROM+p6_PP+p6_PROM+80"
   },
   "output_nodes": {
-    "57612F_ch1":  "p2",
+    "57612F_ch1": "p2",
     "54649F_ch1": "p3",
     "29372F_ch1": "p4",
     "57619T_ch1": "p4t1_PROM",

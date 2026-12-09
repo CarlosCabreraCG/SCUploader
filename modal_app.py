@@ -12,7 +12,6 @@ image = (
     )
    # .add_local_file(".env.p1", remote_path="/root/.env.p1")  # Copiamos los archivos .env al contenedor
     .add_local_file(".env.chinalco", remote_path="/root/.env.chinalco")
-    .add_local_dir(".", remote_path="/root/app")            # Copiamos todo el código del proyecto
     .add_local_dir(
         ".",
         remote_path="/root/app",
@@ -23,6 +22,9 @@ image = (
             "ENV",
             "__pycache__",
             ".git",
+            ".env*",            # NUNCA copiar secretos; .env.chinalco se añade aparte con add_local_file
+            "tests",
+            "docs",
             "*.pyc",
             "data",             # si tienes datos locales pesados
             "datos_procesados", # si guardas CSVs locales
@@ -55,6 +57,7 @@ def run_sync():
         "--env-file", "/root/.env.chinalco",
         "transfer",
         "--fromlastpoint",
+        "--upload-simple",
         "--send-email",
     ]
 

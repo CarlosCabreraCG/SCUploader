@@ -8,3 +8,6 @@ venv/
 datos_procesados/
 *.egg-info/
 correos.py
+.pytest_cache/
+.coverage
+tmp/

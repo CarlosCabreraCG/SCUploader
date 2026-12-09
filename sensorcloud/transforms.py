@@ -81,6 +81,27 @@ def apply_interval_demeaning(data_points: List[Point], max_gap_ns: int = 60 * 1_
     return result
 
 
+def apply_amplitude_scaling(
+    data_points: List[Point], factor: float, max_gap_ns: int = 60 * 1_000_000_000
+) -> List[Point]:
+    """Atenúa/amplifica la onda de cada intervalo continuo SIN mover su punto medio.
+
+    Por intervalo: centro = (max + min) / 2 y  nuevo = centro + factor * (valor - centro).
+    factor < 1 atenúa, > 1 amplifica, 1 no cambia nada. El máximo y el mínimo del intervalo
+    pasan a ser centro ± factor * semi-amplitud. Los timestamps no cambian.
+    """
+    if not data_points or factor == 1:
+        return list(data_points)
+
+    result: List[Point] = []
+    for interval in split_into_intervals(data_points, max_gap_ns):
+        values = [v for _, v in interval]
+        center = (max(values) + min(values)) / 2
+        for ts, val in interval:
+            result.append((ts, center + factor * (val - center)))
+    return result
+
+
 # ---------------------------------------------------------------------------
 # Calibración y composite
 # ---------------------------------------------------------------------------

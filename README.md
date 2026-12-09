@@ -94,6 +94,12 @@ comando.
 
 Este archivo (no sensible) define todo lo demás:
 
+Ventana de descarga (`minutes_back` / `minutes_back_end`, ambos contados hacia atrás desde ahora):
+se descarga `[ahora - minutes_back, ahora - minutes_back_end]`. Ej.: 1000 y 960 → 40 minutos
+(de hace 1000 a hace 960 min); `minutes_back_end = 0` → hasta ahora. `minutes_back` debe ser
+>= `minutes_back_end`, si no es error. Con `--fromlastpoint` el inicio es el último punto subido
+(y `minutes_back` solo se usa si el canal destino está vacío).
+
 ```json
 {
   "options": {
@@ -136,7 +142,7 @@ Este archivo (no sensible) define todo lo demás:
 Puedes usar un archivo de configuración distinto con `--config ruta.json`.
 
 ## Subida doble
-Por defecto, transfer sube dos versiones de cada serie de salida:
+Por defecto, transfer sube solo la serie completa. Con --upload-simple sube dos versiones de cada serie de salida:
 
 La serie completa (tras calibración, ecuaciones, media móvil y/o
 demeaning) al dispositivo DEST_DEVICE.
@@ -150,12 +156,16 @@ y ordenados. Se preservan los timestamps originales, así que
 
 Flags:
 
---dont-upload-simple: sube solo al dispositivo completo.
+--upload-simple: sube TAMBIÉN al dispositivo simple (opt-in; requiere
+DEST_DEVICE_SIMPLE y API_KEY_DEST_SIMPLE). Sin este flag no se toca el simple.
+Para --send-email hace falta --upload-simple (las alertas se evalúan sobre la subida al simple).
+
+--dont-upload-simple: obsoleto (ya es el comportamiento por defecto).
 
 --only-simple: sube solo al dispositivo simple (requiere
 DEST_DEVICE_SIMPLE y API_KEY_DEST_SIMPLE).
 
-Ambos son mutuamente excluyentes.
+--only-simple y --dont-upload-simple, y --upload-simple y --dont-upload-simple, son mutuamente excluyentes.
 
 En local, la serie reducida se guarda con el sufijo __simple en los
 CSV (<canal>__simple.csv) y en el datastore (<canal>__simple), para
@@ -180,8 +190,8 @@ python main.py transfer --no-upload --export-csv --output-dir salida
 
 ### Subida doble (comportamiento por defecto cuando el .env define DEST_DEVICE_SIMPLE):
 ```bash
-python main.py transfer                       # completo + simple
-python main.py transfer --dont-upload-simple  # solo completo
+python main.py transfer                       # solo completo
+python main.py transfer --upload-simple       # completo + simple
 python main.py transfer --only-simple         # solo simple
 ```
 
@@ -294,4 +304,16 @@ modal app stop sensorcloud-sync
 
 ```bash
 modal app delete sensorcloud-sync
+```
+
+## seno_process (atenuar/amplificar la onda sin mover su media)
+
+Sección opcional del JSON: `"seno_process": {"<grupo de composite_equations>": factor}`.
+Se aplica tras la ecuación composite y antes de media móvil/demeaning. Por cada intervalo
+continuo (gap = `ma_max_gap_minutes`): `centro = (max+min)/2` y `nuevo = centro + factor*(valor-centro)`.
+factor < 1 atenúa, > 1 amplifica; el punto medio de cada intervalo se conserva.
+
+```json
+"composite_equations": { "p4t1": "(p4t1 + 60) * 2.208" },
+"seno_process": { "p4t1": 0.5 }
 ```

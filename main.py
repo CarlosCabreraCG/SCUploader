@@ -93,40 +93,55 @@ def cmd_transfer(args) -> None:
     # Resolver flags de subida
     if args.dont_upload_simple and args.only_simple:
         raise SystemExit("✗ --dont-upload-simple y --only-simple son mutuamente excluyentes.")
+    if args.dont_upload_simple and args.upload_simple:
+        raise SystemExit("✗ --dont-upload-simple y --upload-simple son mutuamente excluyentes.")
 
+    # La subida al destino simple es OPT-IN: solo con --upload-simple o --only-simple.
+    want_simple = args.upload_simple or args.only_simple
+
+    dest_creds = profiles[0][0]
+    simple_configured = bool(dest_creds.dest_device_simple and dest_creds.api_key_dest_simple)
+
+    if want_simple and not simple_configured:
+        flag = "--only-simple" if args.only_simple else "--upload-simple"
+        raise SystemExit(
+            f"✗ {flag} requiere DEST_DEVICE_SIMPLE y API_KEY_DEST_SIMPLE en el .env."
+        )
+
+    # --no-upload es un modo en seco: no escribe en NINGÚN dispositivo.
     upload_to_dest = not args.only_simple and not args.no_upload
-    upload_to_simple = not args.dont_upload_simple
+    upload_to_simple = want_simple and not args.no_upload
 
     send_email_flag = args.send_email
     check_limits = send_email_flag and upload_to_simple
 
     if send_email_flag and not upload_to_simple:
-        print("  ⚠ --send-email se ignora porque --dont-upload-simple está activo.")
+        print("  ⚠ --send-email se ignora porque no se sube al destino simple "
+              "(añade --upload-simple; con --no-upload tampoco se evalúa).")
     if check_limits:
         print("  ✉ Alertas por email activadas (se evaluarán límites de pico-pico).")
 
-    dest_creds = profiles[0][0]
+    # Se autentica solo lo que se va a usar. Con --fromlastpoint los destinos también se
+    # usan para LEER el último punto, aunque no se suba nada (--no-upload).
+    build_dest = upload_to_dest or (args.fromlastpoint and not args.only_simple)
+    build_simple = want_simple and (not args.no_upload or args.fromlastpoint)
 
-    # El completo solo se autentica si se va a usar
     dest_client = None
-    if upload_to_dest:
+    if build_dest:
         dest_client = _build_dest_clients(dest_creds)
         print(f"\n=== Destino completo: {dest_creds.dest_device} (autenticado una vez) ===")
 
     dest_client_simple = None
-    if upload_to_simple:
-        if not dest_creds.dest_device_simple or not dest_creds.api_key_dest_simple:
-            raise SystemExit(
-                "✗ Se pidió subida al dispositivo simple pero faltan "
-                "DEST_DEVICE_SIMPLE y/o API_KEY_DEST_SIMPLE en el .env."
-            )
+    if build_simple:
         dest_client_simple = _build_dest_simple_client(dest_creds)
         print(f"=== Destino simple: {dest_creds.dest_device_simple} (autenticado una vez) ===")
 
     all_violations = []
+    source_clients = []
     for creds, config in profiles:
         print(f"\n--- Fuente: {creds.source_device} (config: {creds.config_file}) ---")
         source_client = _build_source_client(creds)
+        source_clients.append(source_client)
         violations = transfer_complex_data_between_devices(
             source_client,
             dest_client,
@@ -150,6 +165,16 @@ def cmd_transfer(args) -> None:
         send_email(dest_creds, all_violations)
     elif check_limits:
         print("\n--- Sin violaciones de pico-pico; no se envía email ---")
+
+    # Un fallo de subida/descarga NO puede terminar "en verde" (GitHub Actions / Modal).
+    errors = []
+    for client in [dest_client, dest_client_simple, *source_clients]:
+        errors.extend(getattr(client, "errors", []) or [])
+    if errors:
+        print(f"\n✗ Proceso terminado CON ERRORES ({len(errors)}):")
+        for err in errors:
+            print(f"    - {err}")
+        raise SystemExit(1)
 
     print(f"\n--- Proceso completado exitosamente ({len(profiles)} fuente(s)) ---")
 
@@ -225,12 +250,6 @@ def cmd_delete_channel(args) -> None:
     client.delete_channel(args.sensor, args.channel)
 
 
-def cmd_delete_points(args) -> None:
-    creds, _ = _load_all(args)
-    client = _client_for_device(creds, args.device)
-    client.delete_data_points(args.sensor, args.channel, minutes_back=args.minutes_back)
-
-
 def cmd_download(args) -> None:
     creds, _ = _load_all(args)
     client = _client_for_device(creds, args.device)
@@ -257,7 +276,7 @@ def cmd_show_config(args) -> None:
         print(f"  Ecuaciones comp.:    {list(config.composite_equations.keys())}")
         print(f"  Nodos destino:       {list(config.output_nodes.keys())}")
         print(f"  Límites definidos:   {list(config.limit_values.keys())}")
-        print(f"  Nombres de sensores: {list(config.sensors_names.keys())}")
+        print(f"  Tabla de sensores:   {list(config.sensors_table.keys())}")
         print(f"  Minutos hacia atrás: {opts.minutes_back} (fin: {opts.minutes_back_end})")
         print(f"  Intervalo scheduler: {opts.interval_scheduler}s")
         print(f"  Media móvil:         {opts.moving_average} (ventana={opts.ma_window})")
@@ -283,15 +302,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_transfer = subparsers.add_parser("transfer", help="Ejecuta una transferencia única de datos.")
     p_transfer.add_argument("--fromlastpoint", action="store_true", help="Usa el último punto ya subido en cada canal destino como inicio de la ventana, en vez de minutes_back/minutes_back_end (evita huecos y resubidas innecesarias).")
-    p_transfer.add_argument("--minutes-back", type=int, default=None, help="Minutos hacia atrás a descargar (default: valor en config)")
-    p_transfer.add_argument("--minutes-back-end", type=int, default=None, help="Offset en minutos para el fin de la ventana (default: valor en config)")
+    p_transfer.add_argument("--minutes-back", type=int, default=None, help="Inicio de la ventana: hace N minutos (default: valor en config)")
+    p_transfer.add_argument("--minutes-back-end", type=int, default=None, help="Fin de la ventana: hace N minutos; 0 = ahora. Debe ser <= --minutes-back (default: valor en config)")
     p_transfer.add_argument("--no-upload", action="store_true", help="No subir los resultados al dispositivo destino")
     p_transfer.add_argument("--export-csv", action="store_true", help="Exportar los resultados a CSV localmente")
     p_transfer.add_argument("--output-dir", default="datos_procesados", help="Directorio donde guardar los CSV exportados")
     p_transfer.add_argument("--store", action="store_true", help="Guardar los resultados en el almacenamiento local usado por la interfaz Flet")
     p_transfer.add_argument("--data-dir", default="data", help="Directorio del almacenamiento local para la interfaz Flet (default: data/)")
+    p_transfer.add_argument("--upload-simple", action="store_true",
+                            help="Subir TAMBIÉN la serie reducida al dispositivo simple (por defecto NO se sube).")
     p_transfer.add_argument("--dont-upload-simple", action="store_true",
-                            help="No subir la serie reducida al dispositivo simple.")
+                            help="(Obsoleto: ya es el comportamiento por defecto.) No subir al dispositivo simple.")
     p_transfer.add_argument("--only-simple", action="store_true",help="Subir solo la serie reducida al dispositivo simple (no al completo).")
     p_transfer.add_argument("--send-email", action="store_true", help="Evaluar límites de pico-pico por intervalo y enviar un email agregado si se superan (requiere subida al simple).")
     p_transfer.set_defaults(func=cmd_transfer)
@@ -300,8 +321,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_schedule = subparsers.add_parser("schedule", help="Ejecuta la transferencia periódicamente (scheduler).")
     p_schedule.add_argument("--fromlastpoint", action="store_true", help="En cada ciclo, usa el último punto ya subido en cada canal destino como inicio, en vez de una ventana fija.")
     p_schedule.add_argument("--interval", type=int, default=None, help="Intervalo en segundos entre ejecuciones (default: valor en config)")
-    p_schedule.add_argument("--minutes-back", type=int, default=None, help="Minutos hacia atrás a descargar en cada ciclo")
-    p_schedule.add_argument("--minutes-back-end", type=int, default=None, help="Offset en minutos para el fin de la ventana")
+    p_schedule.add_argument("--minutes-back", type=int, default=None, help="Inicio de la ventana en cada ciclo: hace N minutos")
+    p_schedule.add_argument("--minutes-back-end", type=int, default=None, help="Fin de la ventana: hace N minutos (0 = ahora)")
     p_schedule.set_defaults(func=cmd_schedule)
 
     # setup-nodes
@@ -320,14 +341,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_del_ch.add_argument("--sensor", required=True, help="Nombre del sensor")
     p_del_ch.add_argument("--channel", required=True, help="Nombre del canal")
     p_del_ch.set_defaults(func=cmd_delete_channel)
-
-    # delete-points
-    p_del_pts = subparsers.add_parser("delete-points", help="Elimina puntos de datos recientes de un canal.")
-    p_del_pts.add_argument("--device", choices=["source", "dest"], default="dest", help="Dispositivo objetivo (default: dest)")
-    p_del_pts.add_argument("--sensor", required=True, help="Nombre del sensor")
-    p_del_pts.add_argument("--channel", required=True, help="Nombre del canal")
-    p_del_pts.add_argument("--minutes-back", type=int, default=60, help="Minutos hacia atrás a eliminar (default: 60)")
-    p_del_pts.set_defaults(func=cmd_delete_points)
 
     # download
     p_download = subparsers.add_parser("download", help="Descarga datos crudos de un canal y los guarda en CSV.")

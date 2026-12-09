@@ -155,6 +155,10 @@ def collect_violations(
 ) -> List[Violation]:
     """Evalúa un canal contra su límite y devuelve las violaciones de sus intervalos.
 
+    `summary_points` (nombre histórico) debe ser la serie COMPLETA del canal, no el resumen
+    de `summarize_intervals`: aquí se vuelve a segmentar por `ma_max_gap` y un resumen
+    (4 puntos por intervalo, muy separados) daría pico-pico 0 (bug B-03).
+
     Reglas:
     - `limit_values[canal]` ausente o "-" -> se ignora (warning una vez).
     - `sensors_table[canal]` ausente o no-dict o incompleto -> se omite el canal

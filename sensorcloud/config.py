@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -55,6 +56,8 @@ class SensorsConfig:
     sensors_channel: Dict[str, Dict] = field(default_factory=dict)
     composite_equations: Dict[str, str] = field(default_factory=dict)
     process_equations: Dict[str, str] = field(default_factory=dict)
+    # grupo composite -> factor de amplitud (conserva el punto medio de cada intervalo)
+    seno_process: Dict[str, float] = field(default_factory=dict)
     output_nodes: Dict[str, str] = field(default_factory=dict)
     limit_values: Dict[str, str] = field(default_factory=dict)
     sensors_table: Dict[str, object] = field(default_factory=dict)
@@ -211,6 +214,19 @@ def _validate_process_equations(config: SensorsConfig) -> None:
         )
 
 
+def _validate_seno_process(config: SensorsConfig) -> None:
+    """seno_process: {"<grupo de composite_equations>": factor > 0}."""
+    for group, factor in config.seno_process.items():
+        if group not in config.composite_equations:
+            raise ValueError(
+                f"seno_process['{group}']: el grupo no existe en composite_equations."
+            )
+        if isinstance(factor, bool) or not isinstance(factor, (int, float)):
+            raise ValueError(f"seno_process['{group}']: el factor debe ser un número, no {factor!r}.")
+        if not math.isfinite(factor) or factor <= 0:
+            raise ValueError(f"seno_process['{group}']: el factor debe ser finito y > 0 (es {factor}).")
+
+
 def load_sensors_config(config_file: Optional[str] = None) -> SensorsConfig:
     path = Path(config_file or DEFAULT_CONFIG_FILE)
     if not path.exists():
@@ -234,14 +250,22 @@ def load_sensors_config(config_file: Optional[str] = None) -> SensorsConfig:
         ma_max_gap_minutes=options_data.get("ma_max_gap_minutes", 1.0),
     )
 
+    if options.minutes_back < options.minutes_back_end:
+        raise ValueError(
+            f"options: minutes_back ({options.minutes_back}) debe ser >= minutes_back_end "
+            f"({options.minutes_back_end}); ambos se cuentan hacia atrás desde ahora."
+        )
+
     cfg = SensorsConfig(
         sensors_channel=data["sensors_channel"],
         composite_equations=data["composite_equations"],
         process_equations=data.get("process_equations", {}),
+        seno_process=data.get("seno_process", {}),
         output_nodes=data["output_nodes"],
         limit_values=data.get("limit_values", {}),
         sensors_table=data.get("sensors_table", {}),
         options=options,
     )
     _validate_process_equations(cfg)
+    _validate_seno_process(cfg)
     return cfg
