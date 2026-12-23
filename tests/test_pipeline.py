@@ -206,10 +206,11 @@ def test_pip_14_varias_fuentes_mismo_destino(tmp_path, frozen_now):
     cfg1 = make_cfg(tmp_path, output_nodes={"AAA_ch1": "a"})
     cfg2 = make_cfg(tmp_path, output_nodes={"BBB_ch1": "a"})
     dest = FakeClient("D")
-    run(cfg1, src_with([(T0 - 10 * S, 1.0)]), dest)
-    run(cfg2, src_with([(T0 - 10 * S, 5.0)]), dest)
-    assert dest.uploaded[("AAA", "ch1")] == [(T0 - 10 * S, 2.0)]
-    assert dest.uploaded[("BBB", "ch1")] == [(T0 - 10 * S, 10.0)]
+    # 2 puntos por fuente: un intervalo de un solo punto es una medición pendiente y se descarta
+    run(cfg1, src_with([(T0 - 11 * S, 1.0), (T0 - 10 * S, 1.0)]), dest)
+    run(cfg2, src_with([(T0 - 11 * S, 5.0), (T0 - 10 * S, 5.0)]), dest)
+    assert dest.uploaded[("AAA", "ch1")] == [(T0 - 11 * S, 2.0), (T0 - 10 * S, 2.0)]
+    assert dest.uploaded[("BBB", "ch1")] == [(T0 - 11 * S, 10.0), (T0 - 10 * S, 10.0)]
 
 
 # ---- T-ALR-04: alertas de punta a punta ------------------------------------
@@ -303,3 +304,33 @@ def test_pip_33_minutes_back_menor_que_end_es_error(tmp_path, frozen_now):
     cfg = make_cfg(tmp_path)
     with pytest.raises(ValueError, match="minutes_back"):
         run(cfg, src_with([]), FakeClient("D"), minutes_back=900, minutes_back_end=960)
+
+
+def test_pip_orden_calibracion_composite_seno(tmp_path, frozen_now):
+    """Orden fijo: sensors_channel (slope/offset/divisor) -> composite_equations -> seno_process.
+
+    Con una ecuación NO lineal (a*a) cada orden distinto da un resultado distinto, así que el
+    test falla si alguna etapa se aplica en otro orden.
+    """
+    frozen_now(T0)
+    cfg = make_cfg(
+        tmp_path,
+        sensors_channel={"1_ch1": {"var": "a", "slope": 2.0, "offset": 1.0, "divisor": 4}},
+        composite_equations={"a": "a * a + 3"},
+        seno_process={"a": 0.5},
+    )
+    raw = continuous(T0 - 600 * S, 20, 1.0, lambda i: float(i) - 7.0)
+    dest = FakeClient("DEST")
+    run(cfg, src_with(raw), dest)
+
+    cal = [(2.0 * v + 1.0) / 4 for _, v in raw]          # 1) sensors_channel
+    comp = [c * c + 3 for c in cal]                      # 2) composite_equations
+    centro = (max(comp) + min(comp)) / 2
+    esperado = [centro + 0.5 * (c - centro) for c in comp]  # 3) seno_process
+    got = [v for _, v in dest.uploaded[("OUT", "ch1")]]
+    assert got == pytest.approx(esperado, abs=1e-5)
+
+    # control: seno antes que composite daría otra cosa (el test distingue los órdenes)
+    c_cal = (max(cal) + min(cal)) / 2
+    alterno = [(c_cal + 0.5 * (c - c_cal)) ** 2 + 3 for c in cal]
+    assert got != pytest.approx(alterno, abs=1e-3)

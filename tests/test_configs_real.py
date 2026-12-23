@@ -63,13 +63,8 @@ def test_json_03_coherencia(path):
                 assert v in known_vars, f"variable '{v}' del grupo '{group}' no está en sensors_channel"
 
 
-# JSON reales con un defecto conocido (el dueño decide si los corrige; este flujo NO los toca).
-KNOWN_BAD_EQUATIONS = {
-    "sensors_config_motrices.json":
-        "B-27: composite_equations['p14_2'] = 'p12' usa una variable que no está en el grupo -> NameError en cada punto",
-    "sensors_config_torques2.json":
-        "B-28: composite_equations de p4t1, p6t1 y p6t2 son 'p4t2*2.20867' (copia) -> NameError; solo p4t2 sube datos",
-}
+# JSON reales con un defecto conocido (vacío: B-27 y B-28 ya están corregidos en los configs).
+KNOWN_BAD_EQUATIONS: dict = {}
 
 
 def _eq_params():

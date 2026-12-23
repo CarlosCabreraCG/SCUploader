@@ -1,6 +1,7 @@
 # sensorcloud/config
 from __future__ import annotations
 
+import ast
 import json
 import math
 import os
@@ -58,6 +59,9 @@ class SensorsConfig:
     process_equations: Dict[str, str] = field(default_factory=dict)
     # grupo composite -> factor de amplitud (conserva el punto medio de cada intervalo)
     seno_process: Dict[str, float] = field(default_factory=dict)
+    # var de ESTA config -> ecuación en vars de otras fuentes. En una descarga conjunta, los
+    # intervalos sin datos de esa var se completan con la ecuación (valores calibrados).
+    dependent_signals: Dict[str, str] = field(default_factory=dict)
     output_nodes: Dict[str, str] = field(default_factory=dict)
     limit_values: Dict[str, str] = field(default_factory=dict)
     sensors_table: Dict[str, object] = field(default_factory=dict)
@@ -227,6 +231,57 @@ def _validate_seno_process(config: SensorsConfig) -> None:
             raise ValueError(f"seno_process['{group}']: el factor debe ser finito y > 0 (es {factor}).")
 
 
+_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def dependent_signal_vars(equation: str) -> List[str]:
+    """
+    Variables (sin repetir, en orden) usadas en una ecuación de dependent_signals.
+    Excluye las funciones permitidas (random.uniform, rand). Lanza SyntaxError si no parsea.
+    """
+    from .transforms import DEPENDENT_FUNCTIONS
+
+    out: List[str] = []
+    for node in ast.walk(ast.parse(equation, mode="eval")):
+        if isinstance(node, ast.Name) and node.id not in DEPENDENT_FUNCTIONS and node.id not in out:
+            out.append(node.id)
+    return out
+
+
+def _validate_dependent_signals(config: SensorsConfig) -> None:
+    """
+    dependent_signals: {"<var a completar>": "<ecuación>"}. La var a completar debe ser de
+    esta misma config; las de la ecuación pueden ser de cualquier fuente de la descarga
+    conjunta (que existan se comprueba al juntarlas, en main.py).
+    """
+    from .transforms import compile_dependent_equation
+
+    own_vars = set(config.channel_to_var.values())
+    for target, equation in config.dependent_signals.items():
+        where = f"dependent_signals['{target}']"
+        if not _IDENT_RE.match(target):
+            raise ValueError(f"{where}: nombre de variable inválido.")
+        if target not in own_vars:
+            raise ValueError(
+                f"{where}: '{target}' no está en sensors_channel. Declara dependent_signals en el "
+                "JSON de la señal que se va a completar."
+            )
+        if not isinstance(equation, str) or not equation.strip():
+            raise ValueError(f"{where}: la ecuación debe ser un texto no vacío.")
+        try:
+            used = dependent_signal_vars(equation)
+        except SyntaxError as e:
+            raise ValueError(f"{where}: ecuación inválida: {e.msg}.") from None
+        if not used:
+            raise ValueError(f"{where}: la ecuación no usa ninguna variable.")
+        if target in used:
+            raise ValueError(f"{where}: la ecuación no puede usar la propia variable a completar.")
+        try:
+            compile_dependent_equation(equation, used)(**{v: 1.0 for v in used})
+        except Exception as e:
+            raise ValueError(f"{where}: la ecuación no se puede evaluar ({type(e).__name__}: {e}).") from None
+
+
 def load_sensors_config(config_file: Optional[str] = None) -> SensorsConfig:
     path = Path(config_file or DEFAULT_CONFIG_FILE)
     if not path.exists():
@@ -261,6 +316,7 @@ def load_sensors_config(config_file: Optional[str] = None) -> SensorsConfig:
         composite_equations=data["composite_equations"],
         process_equations=data.get("process_equations", {}),
         seno_process=data.get("seno_process", {}),
+        dependent_signals=data.get("dependent_signals", {}),
         output_nodes=data["output_nodes"],
         limit_values=data.get("limit_values", {}),
         sensors_table=data.get("sensors_table", {}),
@@ -268,4 +324,5 @@ def load_sensors_config(config_file: Optional[str] = None) -> SensorsConfig:
     )
     _validate_process_equations(cfg)
     _validate_seno_process(cfg)
+    _validate_dependent_signals(cfg)
     return cfg

@@ -7,9 +7,15 @@ import time
 
 from sensorcloud.alerts import send_email
 from sensorcloud.client import SensorCloudClient, create_sensors_and_channels, parse_channel_path
-from sensorcloud.config import Credentials, SensorsConfig, load_credentials, load_sensors_config
+from sensorcloud.config import (
+    Credentials,
+    SensorsConfig,
+    dependent_signal_vars,
+    load_credentials,
+    load_sensors_config,
+)
 from sensorcloud.csv_export import save_to_csv
-from sensorcloud.pipeline import transfer_complex_data_between_devices
+from sensorcloud.pipeline import new_shared_signals, transfer_complex_data_between_devices
 from sensorcloud.scheduler import run_scheduler
 
 
@@ -80,6 +86,40 @@ def _build_dest_simple_client(creds: Credentials) -> SensorCloudClient | None:
     client.authenticate()
     return client
 
+def _plan_dependent_signals(profiles):
+    """
+    Descarga conjunta (varias fuentes en una ejecución, p. ej. .env.chinalco): junta los
+    dependent_signals de todas las configs, descarta los que nombran vars que ninguna fuente
+    tiene, y ordena las fuentes para que las dueñas de una var objetivo vayan al final (así
+    ya están publicadas las vars de las que depende). Con una sola fuente no hay nada que hacer.
+    """
+    if len(profiles) < 2:
+        return None, profiles
+
+    owner = {}
+    for _, cfg in profiles:
+        for var in cfg.channel_to_var.values():
+            owner.setdefault(var, cfg)
+
+    equations = {}
+    for creds, cfg in profiles:
+        for target, equation in cfg.dependent_signals.items():
+            if target in equations and equations[target] != equation:
+                raise SystemExit(f"✗ dependent_signals['{target}'] definido distinto en varias configs.")
+            unknown = [v for v in [target, *dependent_signal_vars(equation)] if v not in owner]
+            if unknown:
+                print(f"  ⚠ dependent_signals['{target}'] ({creds.config_file}): {unknown} no está en "
+                      "ninguna fuente de esta ejecución; se ignora")
+                continue
+            equations[target] = equation
+
+    if not equations:
+        return None, profiles
+    targets_owners = {id(owner[t]) for t in equations}
+    ordered = sorted(profiles, key=lambda p: id(p[1]) in targets_owners)
+    return new_shared_signals(equations), ordered
+
+
 # ---------------------------------------------------------------------------
 # Comandos
 # ---------------------------------------------------------------------------
@@ -136,6 +176,8 @@ def cmd_transfer(args) -> None:
         dest_client_simple = _build_dest_simple_client(dest_creds)
         print(f"=== Destino simple: {dest_creds.dest_device_simple} (autenticado una vez) ===")
 
+    shared_signals, profiles = _plan_dependent_signals(profiles)
+
     all_violations = []
     source_clients = []
     for creds, config in profiles:
@@ -157,6 +199,7 @@ def cmd_transfer(args) -> None:
             data_dir=args.data_dir,
             from_last_point=args.fromlastpoint,
             check_limits=check_limits,
+            shared_signals=shared_signals,
         )
         all_violations.extend(violations)
 

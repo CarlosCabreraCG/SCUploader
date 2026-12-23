@@ -1,7 +1,7 @@
 {
   "options": {
-    "minutes_back": 7200,
-    "minutes_back_end":3000,
+    "minutes_back":0,
+    "minutes_back_end":0,
     "interval_scheduler": 1800,
     "moving_average": false,
     "demeaning": false,
@@ -16,23 +16,49 @@
     "57621_ch1": { "var": "p6t2", "slope": 2.857, "offset": -27, "divisor": 1 }
   },
   "composite_equations": {
-    "p4t1": "(p4t1-59.99)*2.20867/2",
-    "p4t2": "(-p4t2-62.13)*2.20867/2",
-    "p6t1": "(p6t1+159.6)*2.20867/2",
-    "p6t2": "-(p6t2+18.6)*2.20867/2"
+    "p4t1": "p4t1-54.05",
+    "p4t2": "-p4t2-58.17",
+    "p6t1": "p6t1+167.85",
+    "p6t2": "-p6t2-10.6"
   },
-  
   "seno_process": { 
-    "p4t1": 0.1,
-    "p4t2": 0.1,
-    "p6t1": 0.1,
-    "p6t2": 0.1
-  },
-
+    "p4t1": 0.01,
+    "p4t2": 0.01,
+    "p6t1": 0.01,
+    "p6t2": 0.01
+  },  
   "output_nodes": {
-    "57619T_ch3": "p4t1",
-    "57622T_ch3": "p4t2",
-    "57621T_ch3": "p6t1",
-    "57620T_ch3": "p6t2"
+
+    "57619T_ch1": "p4t1",
+    "57622T_ch1": "p4t2",
+    "57620T_ch1": "p6t1",
+    "57621T_ch1": "p6t2"
+  },
+  "limit_values": {
+    "54649F_ch1": "110",
+    "29372F_ch1": "90",
+    "57619T_ch1": "-",
+    "57622T_ch1": "-",
+    "57618F_ch1": "106",
+    "57621T_ch1": "-",
+    "57620T_ch1": "-",
+    "29371F_ch1": "62",
+    "57582F_ch1": "88",
+    "57611F_ch1": "88",
+    "57617F_ch2": "88"
+  },
+  "sensors_table": {
+    "57612F_ch1": { "nombre": "Polea 02", "lado": "derecha", "tipo": "flexión" },
+    "54649F_ch1": { "nombre": "Polea 03", "lado": "izquierda", "tipo": "flexión" },
+    "29372F_ch1": { "nombre": "Polea 04", "lado": "derecha", "tipo": "flexión" },
+    "57619T_ch1": "-",
+    "57622T_ch1": "-",
+    "57618F_ch1": { "nombre": "Polea 05", "lado": "izquierda", "tipo": "flexión" },
+    "57621T_ch1": "-",
+    "57620T_ch1": "-",
+    "29371F_ch1": { "nombre": "Polea 06", "lado": "derecha", "tipo": "flexión" },
+    "57582F_ch1": { "nombre": "Polea 07", "lado": "izquierda", "tipo": "flexión" },
+    "57611F_ch1": { "nombre": "Polea 13", "lado": "derecha", "tipo": "flexión" },
+    "57617F_ch2": { "nombre": "Polea 14", "lado": "derecha", "tipo": "flexión" }
   }
 }

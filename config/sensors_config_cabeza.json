@@ -1,6 +1,6 @@
 {
   "options": {
-    "minutes_back":8640,
+    "minutes_back":0,
     "minutes_back_end":0,
     "interval_scheduler": 1800,
     "moving_average": false,
@@ -16,8 +16,19 @@
   "composite_equations": {
     "p8": "p8"
   },
+  
+  "dependent_signals": {
+    "p8": "p1*0.50+12+random.uniform(0, 1)"
+  },
 
   "output_nodes": {
     "57614F_ch1": "p8"
+  },
+
+  "limit_values": {
+    "57614F_ch1": "47"
+  },
+  "sensors_names": {
+    "57614F_ch1": { "nombre": "Polea de Cabeza", "lado": "Derecha", "tipo": "flexión" }
   }
 }

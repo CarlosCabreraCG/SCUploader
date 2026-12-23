@@ -7,16 +7,19 @@ from typing import List, Optional
 from . import datastore
 from .alerts import Violation, collect_violations
 from .client import SensorCloudClient, parse_channel_path
-from .config import SensorsConfig
+from .config import SensorsConfig, dependent_signal_vars
 from .csv_export import save_to_csv
 from .transforms import (
     apply_amplitude_scaling,
+    drop_pending_points,
     apply_centered_moving_average,
     apply_interval_demeaning,
     apply_linear_calibration,
     compute_interval_metrics_by_var,
     evaluate_composite_series,
+    compile_dependent_equation,
     evaluate_process_series,
+    fill_missing_intervals,
     summarize_intervals,
 )
 
@@ -89,6 +92,63 @@ def _collect_process_violations(config, channel_path: str, process_points: List[
     return out
 
 
+def _points_entry(points: List[tuple]) -> dict:
+    return {
+        "timestamps": [ts for ts, _ in points],
+        "values_dict": {ts: val for ts, val in points},
+        "data_points": points,
+    }
+
+
+def new_shared_signals(equations: dict) -> dict:
+    """Estado compartido de una descarga conjunta: ecuaciones {var_objetivo: ecuación} y las
+    series calibradas que cada fuente va publicando {var: [(ts, val), ...]}."""
+    return {"equations": dict(equations), "vars": {}}
+
+
+def _dependent_source_vars(shared_signals: dict) -> set:
+    out: set = set()
+    for equation in shared_signals["equations"].values():
+        out.update(dependent_signal_vars(equation))
+    return out
+
+
+def _fill_from_shared_signals(
+    config: SensorsConfig,
+    var_to_data: dict,
+    shared_signals: dict,
+    needed_vars: set,
+    start_time_ns: int,
+    end_time_ns: int,
+) -> None:
+    """Publica las vars de esta fuente que usan las ecuaciones y completa los intervalos
+    vacíos de las vars objetivo que pertenecen a esta fuente."""
+    own_vars = set(config.channel_to_var.values())
+
+    for var in own_vars & _dependent_source_vars(shared_signals):
+        shared_signals["vars"][var] = var_to_data.get(var, {}).get("data_points", [])
+
+    for target, equation in shared_signals["equations"].items():
+        if target not in own_vars or target not in needed_vars:
+            continue
+        vars_used = dependent_signal_vars(equation)
+        missing = [v for v in vars_used if not shared_signals["vars"].get(v)]
+        if missing:
+            print(f"  '{target}': sin datos de {missing} para dependent_signals; no se completa")
+            continue
+        sources = {v: _points_entry(shared_signals["vars"][v]) for v in vars_used}
+        sibling = evaluate_composite_series(sources, vars_used, equation, compile_fn=compile_dependent_equation)
+        sibling = [(ts, v) for ts, v in sibling if start_time_ns <= ts <= end_time_ns]
+        existing = var_to_data.get(target, {}).get("data_points", [])
+        filled, n = fill_missing_intervals(existing, sibling, config.options.ma_max_gap_ns)
+        if n:
+            var_to_data[target] = _points_entry(filled)
+            print(f"  '{target}' = {equation}: {n} intervalo(s) sin datos completado(s) "
+                  f"({len(filled) - len(existing)} puntos)")
+        else:
+            print(f"  '{target}': sin intervalos faltantes respecto a {vars_used}")
+
+
 def transfer_complex_data_between_devices(
     source_client: SensorCloudClient,
     dest_client: Optional[SensorCloudClient],
@@ -104,12 +164,18 @@ def transfer_complex_data_between_devices(
     data_dir: str = datastore.DEFAULT_DATA_DIR,
     from_last_point: bool = False,
     check_limits: bool = False,
+    shared_signals: Optional[dict] = None,
 ) -> List[Violation]:
     """
     Ejecuta un ciclo completo de sincronización y, si `check_limits` es True,
     devuelve la lista de violaciones de pico-pico (una por intervalo que
     supera el límite de su canal). El envío del email se hace fuera, en
     main.py, para agregar violaciones de todas las fuentes en un solo correo.
+
+    `shared_signals` (solo en una descarga conjunta de varias fuentes, ver new_shared_signals):
+    estado compartido entre las llamadas. Cada fuente publica ahí sus vars calibradas que usan
+    las ecuaciones de dependent_signals; la fuente dueña de la var objetivo completa con ellas
+    sus intervalos vacíos (por eso main.py la procesa después).
     """
     opts = config.options
     minutes_back = opts.minutes_back if minutes_back is None else minutes_back
@@ -174,6 +240,10 @@ def transfer_complex_data_between_devices(
             for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", equation):
                 needed_vars.add(tok.rsplit("_", 1)[0])
 
+    if shared_signals is not None:
+        own_vars = set(config.channel_to_var.values())
+        needed_vars.update(own_vars & _dependent_source_vars(shared_signals))
+
     channel_to_var = config.channel_to_var
     var_to_source_channel = {v: ch for ch, v in channel_to_var.items()}
 
@@ -190,7 +260,12 @@ def transfer_complex_data_between_devices(
     for src_channel in source_channels_needed:
         sensor, channel = parse_channel_path(src_channel)
         data = source_client.download_data_xdr(sensor, channel, start_time_ns, end_time_ns)
-        raw_data[src_channel] = data or []
+        data, n_rep, n_single = drop_pending_points(data or [], opts.ma_max_gap_ns)
+        if n_rep or n_single:
+            print(f"  ⚠ {src_channel}: mediciones pendientes descartadas "
+                  f"({n_rep} timestamp(s) repetido(s), {n_single} intervalo(s) de un solo punto); "
+                  f"se subirán en una ejecución posterior cuando estén completas")
+        raw_data[src_channel] = data
 
     # PASO 2: calibración
     print("\n--- PASO 2: Aplicando calibración lineal ---")
@@ -205,6 +280,10 @@ def transfer_complex_data_between_devices(
                 "values_dict": {ts: val for ts, val in data},
                 "data_points": data,
             }
+
+    if shared_signals is not None:
+        _fill_from_shared_signals(config, var_to_data, shared_signals, needed_vars,
+                                  start_time_ns, end_time_ns)
 
     # PASO 3: composite + process
     print("\n--- PASO 3: Aplicando ecuaciones y generando salida ---")

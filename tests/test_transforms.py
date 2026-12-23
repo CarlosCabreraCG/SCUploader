@@ -246,3 +246,30 @@ def test_trf_22_cada_intervalo_conserva_su_propia_media():
 def test_trf_23_intervalo_de_un_punto_no_cambia():
     from sensorcloud.transforms import apply_amplitude_scaling
     assert apply_amplitude_scaling([(0, 7.0)], 3, GAP) == [(0, 7.0)]
+
+
+# ---------------------------------------------------------------------------
+# drop_pending_points: mediciones pendientes del sensor real
+# ---------------------------------------------------------------------------
+
+def test_drop_pending_points_descarta_timestamp_repetido_y_punto_aislado():
+    from sensorcloud.transforms import drop_pending_points
+
+    S = 1_000_000_000
+    good = [(i * S, float(i)) for i in range(10)]
+    stacked = [(1_000 * S, 1.0), (1_000 * S, 2.0), (1_000 * S, 3.0)]  # varios puntos, 1 timestamp
+    single = [(2_000 * S, 9.0)]                                       # un solo punto aislado
+    clean, n_rep, n_single = drop_pending_points(good + stacked + single, 60 * S)
+    assert clean == good
+    assert (n_rep, n_single) == (1, 1)
+
+
+def test_drop_pending_points_no_toca_datos_completos():
+    from sensorcloud.transforms import drop_pending_points
+
+    S = 1_000_000_000
+    iv1 = [(i * S, 1.0) for i in range(5)]
+    iv2 = [(1_000 * S + i * S, 2.0) for i in range(5)]
+    clean, n_rep, n_single = drop_pending_points(iv2 + iv1, 60 * S)
+    assert clean == iv1 + iv2 and (n_rep, n_single) == (0, 0)
+    assert drop_pending_points([], 60 * S) == ([], 0, 0)

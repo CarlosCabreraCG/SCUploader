@@ -1,6 +1,9 @@
 # sensorcloud/transforms.py
 from __future__ import annotations
 
+import bisect
+import random as _random
+from types import SimpleNamespace
 from typing import Dict, List, Tuple
 
 Point = Tuple[int, float]
@@ -25,6 +28,39 @@ def split_into_intervals(data_points: List[Point], max_gap_ns: int) -> List[List
             current = [data_points[i]]
     intervals.append(current)
     return intervals
+
+
+def drop_pending_points(
+    data_points: List[Point], max_gap_ns: int
+) -> Tuple[List[Point], int, int]:
+    """Descarta mediciones PENDIENTES del sensor real (todavía incompletas en SensorCloud).
+
+    Mientras una medición se está reconfigurando, SensorCloud muestra un punto aislado o
+    varios puntos apilados en un mismo timestamp. Si se sube al destino en ese estado, el
+    punto queda grabado para siempre (la base de datos no permite corregirlo). Reglas:
+      1. un timestamp repetido -> se descartan TODOS los puntos con ese timestamp;
+      2. un intervalo continuo de un solo timestamp -> se descarta.
+    El punto descartado no se sube; como no avanza el "último punto" del destino, la
+    siguiente ejecución lo volverá a descargar ya definitivo.
+    Devuelve (puntos limpios ordenados, nº de timestamps repetidos, nº de intervalos de 1 punto).
+    """
+    if not data_points:
+        return [], 0, 0
+
+    counts: Dict[int, int] = {}
+    for ts, _ in data_points:
+        counts[ts] = counts.get(ts, 0) + 1
+    repeated = {ts for ts, n in counts.items() if n > 1}
+    unique = sorted(p for p in data_points if p[0] not in repeated)
+
+    clean: List[Point] = []
+    singles = 0
+    for interval in split_into_intervals(unique, max_gap_ns):
+        if len(interval) < 2:
+            singles += 1
+            continue
+        clean.extend(interval)
+    return clean, len(repeated), singles
 
 
 # ---------------------------------------------------------------------------
@@ -130,15 +166,30 @@ def apply_linear_calibration(
     return transformed
 
 
-def compile_composite_equation(equation: str, variables: List[str]):
-    safe_globals = {"__builtins__": {}}
+def compile_composite_equation(equation: str, variables: List[str], extra_globals: Dict | None = None):
+    safe_globals = {"__builtins__": {}, **(extra_globals or {})}
     return eval(f"lambda {','.join(variables)}: {equation}", safe_globals)
+
+
+# Funciones disponibles en dependent_signals. Ambas dan un float uniforme en [a, b],
+# distinto en CADA punto evaluado:
+#   random.uniform(a, b)   (misma sintaxis que el módulo random de Python)
+#   rand(a, b)             (alias corto)
+DEPENDENT_FUNCTIONS = {
+    "random": SimpleNamespace(uniform=_random.uniform),
+    "rand": _random.uniform,
+}
+
+
+def compile_dependent_equation(equation: str, variables: List[str]):
+    return compile_composite_equation(equation, variables, DEPENDENT_FUNCTIONS)
 
 
 def evaluate_composite_series(
     var_to_data: Dict[str, Dict],
     variables: List[str],
     equation: str,
+    compile_fn=compile_composite_equation,
 ) -> List[Point]:
     common_timestamps = set(var_to_data[variables[0]]["timestamps"])
     for var in variables[1:]:
@@ -148,7 +199,7 @@ def evaluate_composite_series(
     if not common_timestamps:
         return []
 
-    composite_func = compile_composite_equation(equation, variables)
+    composite_func = compile_fn(equation, variables)
 
     combined: List[Point] = []
     for ts in common_timestamps:
@@ -167,6 +218,37 @@ def evaluate_composite_series(
                 print(f"  Error evaluando ecuación en timestamp {ts}: {e}")
 
     return combined
+
+
+def fill_missing_intervals(
+    target_points: List[Point],
+    sibling_points: List[Point],
+    max_gap_ns: int,
+) -> Tuple[List[Point], int]:
+    """
+    Completa `target_points` con los intervalos de `sibling_points` (ya transformados con la
+    ecuación de dependent_signals) en los que la señal objetivo no tiene NINGÚN punto.
+    Un intervalo de la hermana se considera cubierto si hay algún punto objetivo dentro de
+    [inicio - max_gap_ns, fin + max_gap_ns]. Los intervalos parciales no se tocan.
+    Devuelve (serie ordenada, nº de intervalos añadidos).
+    """
+    target_sorted = sorted(target_points)
+    target_ts = [ts for ts, _ in target_sorted]
+
+    added: List[Point] = []
+    n_filled = 0
+    for interval in split_into_intervals(sorted(sibling_points), max_gap_ns):
+        lo = interval[0][0] - max_gap_ns
+        hi = interval[-1][0] + max_gap_ns
+        i = bisect.bisect_left(target_ts, lo)
+        if i < len(target_ts) and target_ts[i] <= hi:
+            continue  # la señal objetivo tiene datos en este intervalo
+        added.extend(interval)
+        n_filled += 1
+
+    if not added:
+        return target_sorted, 0
+    return sorted(target_sorted + added), n_filled
 
 
 # ---------------------------------------------------------------------------
